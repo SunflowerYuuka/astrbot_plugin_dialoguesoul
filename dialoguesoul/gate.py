@@ -72,6 +72,20 @@ class Gate:
         return True
 
     @staticmethod
+    def is_ignored_prefix(event, config) -> bool:
+        """消息原文是否以忽略前缀开头。
+
+        读取消息段而不是 ``event.message_str``：AstrBot 的 WakingCheckStage
+        会把唤醒前缀从 ``message_str`` 就地删除（例如唤醒前缀为 ``c`` 时，
+        ``core帮助`` 会变成 ``ore帮助``），但不会改写 Plain 消息段。
+        """
+        prefixes = _words(cfg.get(config, "trigger.ignored_prefixes", []))
+        if not prefixes:
+            return False
+        stripped = plain_text(event).lstrip()
+        return any(stripped.startswith(prefix) for prefix in prefixes)
+
+    @staticmethod
     def is_direct_address(event) -> bool:
         self_id = str(event.get_self_id())
         components = getattr(getattr(event, "message_obj", None), "message", None) or []
@@ -106,9 +120,7 @@ class Gate:
         text = (event.get_message_outline() or "").strip()
         if not text and not direct:
             return GateResult("skip", "empty")
-        prefixes = _words(cfg.get(config, "trigger.ignored_prefixes", []))
-        stripped = plain_text(event).lstrip()
-        if any(stripped.startswith(prefix) for prefix in prefixes):
+        if self.is_ignored_prefix(event, config):
             return GateResult("skip", "command_prefix")
         if str(event.get_sender_id()) == str(event.get_self_id()):
             return GateResult("skip", "self")

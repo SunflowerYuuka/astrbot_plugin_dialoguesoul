@@ -154,10 +154,23 @@ class DialoguesSoulPlugin:
     async def handle_message(self, event):
         self.wake.clear_expired()
         key = ChatKey.from_event(event).as_tuple()
-        if cfg.chat_enabled(event, self.config) and str(event.get_sender_id()) != str(
-            event.get_self_id()
-        ):
+        enabled = cfg.chat_enabled(event, self.config)
+        if enabled and str(event.get_sender_id()) != str(event.get_self_id()):
             await self.repo.append(user_message_from_event(event))
+
+        # AstrBot 的 ProcessStage 在本插件没有产出 LLM 请求、且事件是私聊
+        # 或被 @/唤醒时，会回落到默认 LLM 请求。忽略前缀的语义是该消息不属于
+        # 本插件，若只让路由返回 ignore，私聊仍会收到默认模型的流式回复。
+        # 这里只抑制这条默认回落链路（call_llm=True 是 AstrBot 的公开语义，
+        # RequestBuilder 产出请求时也这样设置），不 stop_event，前缀所属
+        # 插件的 handler 仍会继续执行。
+        if (
+            enabled
+            and getattr(event, "is_at_or_wake_command", False)
+            and self.gate.is_ignored_prefix(event, self.config)
+        ):
+            event.call_llm = True
+            return
 
         self.prune_idle()
         lock = self._locks.get(key)

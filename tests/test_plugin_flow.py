@@ -14,7 +14,7 @@ from tests._helpers import (
 
 install_astrbot_stub()
 
-from dialoguesoul.models import ChatMessage
+from dialoguesoul.models import ChatKey, ChatMessage
 from dialoguesoul.plugin import DialoguesSoulPlugin
 from dialoguesoul.wake import WakeLimits
 
@@ -135,6 +135,76 @@ class FakeEvent(RequestLLMMixin):
         return self._extra.get(key, default)
 
 
+class UpstreamWakeEvent(FakeEvent):
+    """Event with the extra state AstrBot's pipeline touches."""
+
+    def __init__(self, original_text="core帮助", private=True):
+        super().__init__(
+            text=original_text,
+            components=[_Plain(text=original_text)],
+            private=private,
+        )
+        self.message_str = original_text
+        self.is_at_or_wake_command = False
+        self.is_wake = False
+        self._has_send_oper = False
+        self._stopped = False
+        self._result = None
+        self._consumed_wake_prefix = ""
+
+    def should_call_llm(self, call_llm):
+        self.call_llm = call_llm
+
+    def stop_event(self):
+        self._stopped = True
+
+    def is_stopped(self):
+        return self._stopped
+
+    def get_result(self):
+        return self._result
+
+
+def apply_upstream_waking_check(event, wake_prefixes=("c",)):
+    """Mirror AstrBot 4.30.3 WakingCheckStage for a private message.
+
+    The upstream stage strips the wake prefix from ``message_str`` in place,
+    records ``_consumed_wake_prefix`` and leaves ``message_obj.message``
+    untouched. Private messages are then woken even without a prefix, which
+    is why a handler that yields nothing falls through to the default LLM.
+    """
+    message_str = event.message_str.strip()
+    event.message_str = message_str
+    is_wake = event.is_wake
+    for wake_prefix in [] if is_wake else wake_prefixes:
+        if message_str.startswith(wake_prefix):
+            is_wake = True
+            event.is_at_or_wake_command = True
+            event.is_wake = True
+            event.message_str = message_str[len(wake_prefix) :].strip()
+            if wake_prefix:
+                event._consumed_wake_prefix = wake_prefix
+            break
+    if not is_wake and event.is_private_chat():
+        is_wake = True
+        event.is_wake = True
+        event.is_at_or_wake_command = True
+    return event
+
+
+def default_llm_would_run(event):
+    """Mirror ProcessStage's fall-through condition in AstrBot 4.30.3."""
+    return (
+        not event._has_send_oper
+        and event.is_at_or_wake_command
+        and not event.call_llm
+        and (
+            (event.get_result() and not event.is_stopped())
+            or not event.get_result()
+        )
+    )
+
+
 async def _collect(plugin, event):
     return [item async for item in plugin.handle_message(event)]
 
@@ -159,6 +229,88 @@ class PluginFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(event.call_llm)
         self.assertIsNone(event.request.func_tool)
         self.assertIn("tool_set", event.request_llm_kwargs)
+
+    def _private_config(self, ignored_prefixes):
+        config = _base_config()
+        config["enabled_private"] = True
+        config["trigger"]["ignored_prefixes"] = ignored_prefixes
+        return config
+
+    async def test_ignored_prefix_after_upstream_wake_strip_suppresses_default_llm(
+        self,
+    ):
+        plugin = self._plugin(config=self._private_config(["core"]))
+        event = apply_upstream_waking_check(UpstreamWakeEvent("core帮助"))
+
+        # Upstream consumed the configured wake prefix "c" from message_str
+        # only, so the visible text the plugin must match is still the Plain
+        # component. Without a guard the default LLM fall-through runs.
+        self.assertEqual(event.message_str, "ore帮助")
+        self.assertEqual(event.message_obj.message[0].text, "core帮助")
+        self.assertEqual(event._consumed_wake_prefix, "c")
+        self.assertTrue(default_llm_would_run(event))
+
+        requests = await _collect(plugin, event)
+
+        self.assertEqual(requests, [])
+        self.assertTrue(event.call_llm)
+        self.assertFalse(event.is_stopped())
+        self.assertFalse(default_llm_would_run(event))
+
+    async def test_ignored_prefix_suppresses_default_llm_before_chat_lock(self):
+        plugin = self._plugin(config=self._private_config(["core"]))
+        event = apply_upstream_waking_check(UpstreamWakeEvent("core帮助"))
+        key = ChatKey.from_event(event).as_tuple()
+        lock = asyncio.Lock()
+        await lock.acquire()
+        plugin._locks[key] = lock
+        try:
+            requests = await _collect(plugin, event)
+        finally:
+            lock.release()
+
+        self.assertEqual(requests, [])
+        self.assertTrue(event.call_llm)
+        self.assertFalse(event.is_stopped())
+        self.assertFalse(default_llm_would_run(event))
+
+    async def test_ignored_prefix_keeps_default_llm_when_scope_disabled(self):
+        config = _base_config()
+        config["enabled_private"] = False
+        config["trigger"]["ignored_prefixes"] = ["core"]
+        plugin = self._plugin(config=config)
+        event = apply_upstream_waking_check(UpstreamWakeEvent("core帮助"))
+
+        requests = await _collect(plugin, event)
+
+        self.assertEqual(requests, [])
+        self.assertFalse(event.call_llm)
+        self.assertFalse(event.is_stopped())
+        self.assertTrue(default_llm_would_run(event))
+
+    async def test_ignored_ds_command_suppresses_default_llm_without_stopping(self):
+        plugin = self._plugin(config=self._private_config(["/"]))
+        event = apply_upstream_waking_check(UpstreamWakeEvent("/ds help"))
+
+        requests = await _collect(plugin, event)
+
+        self.assertEqual(requests, [])
+        self.assertTrue(event.call_llm)
+        self.assertFalse(event.is_stopped())
+        self.assertFalse(default_llm_would_run(event))
+
+    async def test_ordinary_private_chat_still_yields_request_after_upstream_wake(
+        self,
+    ):
+        plugin = self._plugin(config=self._private_config(["/"]))
+        event = apply_upstream_waking_check(UpstreamWakeEvent("你好"))
+
+        requests = await _collect(plugin, event)
+
+        self.assertEqual(len(requests), 1)
+        self.assertTrue(event.call_llm)
+        self.assertFalse(event.is_stopped())
+        self.assertFalse(default_llm_would_run(event))
 
     async def test_proactive_delay_waits_and_merges_wait_window_images(self):
         repo = GrowingRepo()
