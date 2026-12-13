@@ -1,6 +1,6 @@
 # 言灵（DialoguesSoul）
 
-[![version](https://img.shields.io/badge/version-v1.4.5-blue.svg?style=flat-square)](https://github.com/SunflowerYuuka/astrbot_plugin_dialoguesoul)
+[![version](https://img.shields.io/badge/version-v1.4.6-blue.svg?style=flat-square)](https://github.com/SunflowerYuuka/astrbot_plugin_dialoguesoul)
 [![license](https://img.shields.io/badge/license-AGPL--3.0-blue.svg?style=flat-square)](LICENSE)
 
 言灵（DialoguesSoul）是让大模型真正参与群聊的 AstrBot 插件。它负责触发判断、上下文组装、决策解析与唤醒会话；生成、知识库、第三方长期记忆和发送都交给 AstrBot 管线。
@@ -79,6 +79,15 @@
 - 唤醒会话活跃时，通过硬门控的消息进入唤醒流程，不受窗口或兴趣策略限制；非直接 @ 的消息同样先经过附加提示词判断，刷屏保护期间暂停。
 - `trigger.burst` 可对指定群启用刷屏保护：30 秒内消息达到阈值后暂停自主采样与唤醒采样，安静 `cooldown_seconds` 后恢复；直接 @ 仍可触发。`threshold` 与 `cooldown_seconds` 是全局配置，对所有启用了刷屏保护的群生效。
 - `trigger.ignored_prefixes` 默认忽略 `/`，避免 `/ds help` 等指令消息额外触发一次模型回复；判断时使用去掉 At/回复段后的文本，所以 `@机器人 /ds help` 也会被忽略。自定义 AstrBot 唤醒前缀时请同步加入。
+- 忽略前缀分两类处理。**宽泛前缀**（条目正好是 AstrBot 的唤醒前缀，通常是 `/`）只说明"这是一条发往机器人的消息"，不说明消息归属：若宿主本来就会把这条消息当成自己的聊天，本插件不产出请求、不设置 `call_llm`、也不终止事件，完全交给 AstrBot。**具体前缀**（`core`、`/core` 等显式列出的指令族）优先级更高，命中就一律忽略。
+- "宿主会不会自己回"贴着 AstrBot 4.30 的实现判断：
+  - 通用平台看 `event.message_str`（唤醒阶段已剥离唤醒前缀）是否以 `provider_settings.wake_prefix` 开头。因此唤醒前缀 `/` + 额外聊天前缀 `c` 时，`/c 你好` 交给宿主；而 `/ds help` 剥离后是 `ds help`，仍按指令抑制。
+  - 判断**不使用**去掉 At 后的文本重建。aiocqhttp 会把非机器人 At 渲染进 `message_str`（形如 ` @路人(QQ号) `），宿主因此不会把它当聊天；若按重建文本判断，`@路人 /c 你好` 会被误判成聊天而让给宿主，结果谁都不回。
+  - WebChat 例外：宿主对它直接跳过额外聊天前缀检查，任何输入都会回。插件在 `webchat` 上仅当宿主没有派发指令 handler 时才放手；读不到 `activated_handlers` 时保持保守，所以被派发的指令不会多触发一次回复。
+  - 指令识别覆盖 `CommandFilter`、`CommandGroupFilter` 与 `RegexFilter`。正则 handler **不受唤醒前缀约束**，不带前缀的文字也可能被它接走；漏掉它会让正则派发的消息被误判成聊天，从而多出一次默认模型回复。
+  - 额外聊天前缀为空时，宿主接纳一切，无法区分普通聊天与被派发的指令，因此保持保守（继续抑制）。
+- 要让 `core` 指令族始终被忽略，请把 `core`（或 `/core`）**显式**加入 `ignored_prefixes`。只配 `/` 时，`/core帮助` 会落回宽泛前缀；一旦额外聊天前缀恰好是 `c`，宿主就会把它当聊天回复。
+- 宿主配置按会话读取（`context.get_config(umo=...)`），不同会话的唤醒前缀与额外聊天前缀各自生效。旧版本 AstrBot 或无法读取该配置时，插件按保守策略处理：一律当作需要忽略，不会因为无法确认而放宽默认 LLM 的抑制。
 - `trigger.probability` 与 `trigger.keywords` 仅在 `rules` 策略下参与触发判定；`trigger.blacklist_keywords`、`trigger.ignored_prefixes` 对所有策略生效。在其它策略下配置了 `trigger.keywords` 时，插件启动会写入一条警告日志提示这些关键词不会生效。
 - 兴趣判断与附加提示词判断的提示词里会带上**当前消息的发送者（昵称与 QQ 号）**以及**机器人自身 id**，因此规则中的「先辨认发送者 / 艾特对象 / 引用对象」可以被真正执行；当前消息中的 `[At:数字]`、`[引用消息(...)]` 即 AstrBot 的消息概要占位符。
 

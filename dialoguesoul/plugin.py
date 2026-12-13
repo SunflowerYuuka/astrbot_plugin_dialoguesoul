@@ -19,8 +19,9 @@ from .context.live import (
 )
 from .context.persona import resolve_persona_prompt
 from .context.prompt import format_history
-from .gate import Gate
+from .gate import Gate, ignored_prefix_match, is_native_chat
 from .hooks import Hooks
+from .host import effective_config
 from .logutil import warn_once
 from .models import ChatKey
 from .request_builder import RequestBuilder, history_limit
@@ -151,6 +152,12 @@ class DialoguesSoulPlugin:
         cancel.set()
         return True
 
+    async def _host_config(self, event):
+        """该会话的宿主生效配置；读不到返回 ``None``（按保守策略处理）。"""
+        return await effective_config(
+            self.context, getattr(event, "unified_msg_origin", None)
+        )
+
     async def handle_message(self, event):
         self.wake.clear_expired()
         key = ChatKey.from_event(event).as_tuple()
@@ -164,13 +171,26 @@ class DialoguesSoulPlugin:
         # 这里只抑制这条默认回落链路（call_llm=True 是 AstrBot 的公开语义，
         # RequestBuilder 产出请求时也这样设置），不 stop_event，前缀所属
         # 插件的 handler 仍会继续执行。
-        if (
-            enabled
-            and getattr(event, "is_at_or_wake_command", False)
-            and self.gate.is_ignored_prefix(event, self.config)
-        ):
-            event.call_llm = True
-            return
+        #
+        # 但"命中忽略前缀"并不等于"该由本插件抑制"：宿主唤醒前缀 `/` 加上
+        # 额外聊天唤醒前缀 `c` 时，`/c 你好` 剥离 `/` 后正是 AstrBot 自己那条
+        # 聊天链路要处理的消息。此时本插件必须完全放手（不产出请求、不设
+        # call_llm、不终止事件），否则用户以为在跟机器人聊天却收不到回复。
+        # 判断只看宽泛前缀；`core`、`/core` 这类用户显式列出的具体前缀优先级
+        # 更高，仍按忽略处理，`/ds help` 也因此继续被抑制。
+        host = None
+        match = None
+        if self.gate.is_ignored_prefix(event, self.config):
+            # 只有真的命中忽略前缀时才去读宿主配置，避免在繁忙群聊的热路径上
+            # 为每条普通消息多做一次 get_config。
+            host = await self._host_config(event)
+            match = ignored_prefix_match(event, self.config, host)
+        if match is not None:
+            if match[1] == "broad" and is_native_chat(event, host):
+                return
+            if enabled and getattr(event, "is_at_or_wake_command", False):
+                event.call_llm = True
+                return
 
         self.prune_idle()
         lock = self._locks.get(key)
