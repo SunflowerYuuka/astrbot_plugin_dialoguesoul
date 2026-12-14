@@ -158,6 +158,45 @@ class ConfigTest(unittest.TestCase):
         self.assertNotIn("所有群", burst_groups["hint"])
         self.assertIn("留空", burst_groups["hint"])
 
+    def test_judge_system_prompt_fields_are_editable_text(self):
+        schema = json.loads((ROOT / "_conf_schema.json").read_text("utf-8"))
+        for path, field in (
+            (("trigger", "items", "interest", "items"), "system_prompt"),
+            (("extra_prompt", "items"), "system_prompt"),
+        ):
+            node = schema
+            for part in path:
+                node = node[part]
+            with self.subTest(field=field, path=path):
+                self.assertIn(field, node)
+                self.assertEqual(node[field]["type"], "text")
+                self.assertEqual(node[field]["default"], "")
+
+    def test_judge_system_prompt_defaults_are_empty_strings(self):
+        self.assertEqual(cfg.get(cfg.DEFAULTS, "trigger.interest.system_prompt"), "")
+        self.assertEqual(cfg.get(cfg.DEFAULTS, "extra_prompt.system_prompt"), "")
+
+    def test_judge_system_prompt_hints_document_protocol_and_fallback(self):
+        schema = json.loads((ROOT / "_conf_schema.json").read_text("utf-8"))
+        interest = schema["trigger"]["items"]["interest"]["items"]["system_prompt"]
+        intervention = schema["extra_prompt"]["items"]["system_prompt"]
+        for field in (interest, intervention):
+            with self.subTest(field=field["description"]):
+                hint = field["hint"]
+                # 提示里要写明精确协议与留空回落，否则用户不知道该怎么写
+                self.assertIn("只输出 YES 或 NO", hint)
+                self.assertIn("留空", hint)
+
+    def test_extra_prompt_text_and_system_prompt_hints_are_distinct(self):
+        schema = json.loads((ROOT / "_conf_schema.json").read_text("utf-8"))
+        items = schema["extra_prompt"]["items"]
+        # 两个字段职责不同：text 是判断依据（同时注入主模型），system_prompt 只约束判断模型
+        self.assertIn("判断依据", items["text"]["hint"])
+        self.assertIn("介入判断模型", items["system_prompt"]["hint"])
+        self.assertIn("不影响兴趣判断", items["system_prompt"]["hint"])
+        self.assertNotIn("注入主模型", items["system_prompt"]["hint"])
+        self.assertNotEqual(items["text"]["hint"], items["system_prompt"]["hint"])
+
 
 DEFAULT_VALUE_MAP = {
     "int": 0, "float": 0.0, "bool": False, "string": "", "text": "",

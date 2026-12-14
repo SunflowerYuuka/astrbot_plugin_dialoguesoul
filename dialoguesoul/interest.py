@@ -5,6 +5,11 @@ import asyncio
 from .logutil import warn_once
 
 
+# 两条判断路径（兴趣判断 / 附加提示词判断）共用的兜底 system prompt。
+# 配置项留空、缺失或只有空白时都回落到这一句，保证老配置升级后行为不变。
+DEFAULT_SYSTEM_PROMPT = "只输出 YES 或 NO。"
+
+
 def _seconds(value: float) -> str:
     """把秒数格式化成 45 这样的短文本，用于日志文案。"""
     return f"{float(value):g}"
@@ -58,6 +63,16 @@ def build_judge_prompt(prompt: str, event, history_text: str = "") -> str:
     return "\n".join(parts)
 
 
+def resolve_system_prompt(value) -> str:
+    """把配置里的 system prompt 归一成可用的文本。
+
+    留空、缺失或只有空白时回落到共用的默认句：判断协议是「只输出 YES 或 NO」，
+    这条兜底必须有，否则模型会开始讲解理由，精确解析随即失效。
+    """
+    text = "" if value is None else str(value).strip()
+    return text or DEFAULT_SYSTEM_PROMPT
+
+
 class InterestJudge:
     def __init__(
         self,
@@ -65,11 +80,13 @@ class InterestJudge:
         prompt,
         timeout: float = 15.0,
         name: str = "辅助判断",
+        system_prompt=None,
     ):
         self.provider_resolver = provider_resolver
         self.prompt = prompt
         self.timeout = float(timeout or 0)
         self.name = name
+        self.system_prompt = resolve_system_prompt(system_prompt)
 
     def build_prompt(self, event, history_text: str = "") -> str:
         return build_judge_prompt(self.prompt, event, history_text)
@@ -85,13 +102,17 @@ class InterestJudge:
                 return False
             call = provider.text_chat(
                 prompt=self.build_prompt(event, history_text),
-                system_prompt="只输出 YES 或 NO。",
+                system_prompt=self.system_prompt,
             )
             if self.timeout > 0:
                 response = await asyncio.wait_for(call, timeout=self.timeout)
             else:
                 response = await call
-            return "YES" in (getattr(response, "completion_text", "") or "").upper()
+            # 协议约定模型只输出 YES 或 NO，因此必须精确匹配归一化后的整段文本。
+            # 曾用 `"YES" in ...upper()`：模型答 NO、但说明里带 "Do not answer YES
+            # unless addressed." 时会被误判成同意，导致没被叫到也插话。
+            answer = (getattr(response, "completion_text", "") or "").strip().upper()
+            return answer == "YES"
         except asyncio.TimeoutError:
             warn_once(
                 f"dialoguesoul.{self.name}.timeout",

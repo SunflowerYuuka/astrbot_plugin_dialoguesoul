@@ -13,7 +13,12 @@ DEFAULTS: dict[str, Any] = {
         "strategy": "window",
         "proactive_delay_seconds": 5,
         "window_seconds": 30,
-        "interest": {"enabled": True, "provider_id": "", "timeout_seconds": 0},
+        "interest": {
+            "enabled": True,
+            "provider_id": "",
+            "system_prompt": "",
+            "timeout_seconds": 0,
+        },
         "burst": {
             "enabled": False,
             "groups": [],
@@ -83,6 +88,7 @@ DEFAULTS: dict[str, Any] = {
     "extra_prompt": {
         "enabled": False,
         "text": "",
+        "system_prompt": "",
         "provider_id": "",
         "timeout_seconds": 0,
     },

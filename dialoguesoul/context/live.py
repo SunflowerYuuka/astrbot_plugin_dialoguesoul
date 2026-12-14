@@ -180,6 +180,8 @@ def build_intervention_judge(context, config):
         prompt,
         timeout=aux_timeout(config, "extra_prompt.timeout_seconds"),
         name="附加提示词判断",
+        # 留空回落共用默认句（只输出 YES 或 NO。），与兴趣判断互不干扰
+        system_prompt=cfg.get(config, "extra_prompt.system_prompt", ""),
     )
 
 
@@ -201,4 +203,6 @@ def build_interest_judge(context, config):
         "判断这条群聊消息是否值得你像群友一样接话。只输出 YES 或 NO。",
         timeout=aux_timeout(config, "trigger.interest.timeout_seconds"),
         name="兴趣判断",
+        # 留空回落共用默认句（只输出 YES 或 NO。），与附加提示词判断互不干扰
+        system_prompt=cfg.get(config, "trigger.interest.system_prompt", ""),
     )

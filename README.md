@@ -56,7 +56,7 @@
 | `decision` | 决策格式、最大回复条数、最低置信度、决策上下文条数、冷却与每分钟上限。 |
 | `wake` | 唤醒会话开关与限制，以及私聊、管理员和指定群覆盖。 |
 | `context` | 最近历史、图片转述、合并转发与上下文摘要。 |
-| `persona` / `extra_prompt` | 人格注入与附加提示词。 |
+| `persona` / `extra_prompt` | 人格注入与附加提示词（含介入判断的 System Prompt）。 |
 | `storage` | SQLite 路径与历史保留策略。 |
 
 ## 触发策略
@@ -69,6 +69,8 @@
 | `rules` | 关键词、问句或概率命中后进入决策。 |
 | `window` | 距上次判断超过 `trigger.window_seconds` 才进入决策，默认 30 秒；窗口内消息只入库、不判断。 |
 | `interest` | 先用轻量判断模型输出 `YES` / `NO`，只有 `YES` 才进入决策。关闭 `trigger.interest.enabled` 时退化为 `window`；开启附加提示词时，判断依据改用附加提示词。 |
+
+两条判断路径的 system prompt 都可编辑：`trigger.interest.system_prompt` 与 `extra_prompt.system_prompt` 分别作用于兴趣判断与介入判断，互不影响；留空、缺失或只有空白时回落到共用的默认句 `只输出 YES 或 NO。`。判断结果按**整段文本精确匹配**（只做去首尾空白与大写归一化），因此自定义时请要求模型只输出 `YES` 或 `NO`，不要解释——`YES.`、`YES，因为…` 这类带多余字符的输出一律按 `NO` 处理。
 
 补充行为：
 
@@ -153,6 +155,7 @@
 - `trigger.interest.timeout_seconds`、`extra_prompt.timeout_seconds`、`context.image_caption.timeout_seconds`、`context.summary.timeout_seconds`：为单项辅助调用单独设置超时（秒），`0` 表示沿用 `decision.aux_timeout_seconds`。判断类超时按“不通过/不介入”处理，转述与摘要超时按跳过或回退处理。
 - `persona`：从 AstrBot 读取并注入人格；`persona.name` 指定人格名称，留空或找不到时使用默认人格。
 - `extra_prompt`：开启后既作为主动触发/唤醒的介入判断依据，也注入主模型；`extra_prompt.provider_id` 指定判断模型，留空使用当前 provider。关闭时保持原有决策流程。
+- `trigger.interest.system_prompt` / `extra_prompt.system_prompt`：分别为兴趣判断与介入判断的 system prompt，留空回落默认 `只输出 YES 或 NO。`。`extra_prompt.text` 是判断**依据**（同时注入主模型），`system_prompt` 只约束判断模型自身的行为，两者不要混用。
 - `storage.db_path`：SQLite 路径，留空时使用插件数据目录下的 `dialoguesoul.sqlite3`。
 - `storage.retention_days` / `storage.retention_count`：按时间或每个聊天的条数清理最近历史，`0` 表示不限。
 

@@ -500,6 +500,202 @@ class LiveServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("None", prompt)
         self.assertTrue(await judge(event, "记录"))
 
+    # --- 判断结果解析：协议只有 YES / NO，必须精确匹配 -------------------
+    #
+    # 旧实现用 `"YES" in text.upper()` 判断，等于「文本里出现过 YES 就算同意」。
+    # 只要模型在 NO 的说明里带上 "Do not answer YES unless addressed." 这类句子，
+    # 就会被误判成 YES，于是在没被叫到时也插话。该串是此处构造的复现用例，
+    # 不是线上日志原文（用户提供的截图里并没有判断模型的输出）。
+
+    def _interest_judge(self, text: str):
+        config = {"trigger": {"strategy": "interest", "interest": {"provider_id": "judge"}}}
+        event = types.SimpleNamespace(
+            unified_msg_origin="umo",
+            get_message_outline=lambda: "当前消息",
+        )
+        return build_interest_judge(Context(by_id=Provider(text)), config), event
+
+    async def test_interest_judge_accepts_exact_yes_after_case_and_space_normalization(self):
+        # 归一化只做「去首尾空白 + 转大写」，其余一律按协议精确匹配
+        for text in ("YES", "yes", "YeS", "  YES  ", "\tyes\n"):
+            with self.subTest(text=text):
+                judge, event = self._interest_judge(text)
+                self.assertTrue(await judge(event, "最近聊天"))
+
+    async def test_interest_judge_stays_strict_on_punctuation_after_yes(self):
+        # 协议只允许 YES 或 NO，不额外猜测 "YES." 之类变体
+        judge, event = self._interest_judge("YES.")
+        self.assertFalse(await judge(event, "最近聊天"))
+
+    async def test_interest_judge_rejects_exact_no(self):
+        for text in ("NO", "no", "  NO  ", "\tNo\n"):
+            with self.subTest(text=text):
+                judge, event = self._interest_judge(text)
+                self.assertFalse(await judge(event, "最近聊天"))
+
+    async def test_interest_judge_rejects_prose_that_merely_contains_yes(self):
+        for text in (
+            "YES. 这条消息在问图片出处。",
+            "The answer is YES because it looks interesting.",
+            "我觉得是 YES",
+        ):
+            with self.subTest(text=text):
+                judge, event = self._interest_judge(text)
+                self.assertFalse(await judge(event, "最近聊天"))
+
+    async def test_interest_judge_rejects_incidental_yes_substring(self):
+        for text in ("YESTERDAY", "OBEYES", "NOYES"):
+            with self.subTest(text=text):
+                judge, event = self._interest_judge(text)
+                self.assertFalse(await judge(event, "最近聊天"))
+
+    async def test_interest_judge_rejects_no_whose_explanation_mentions_yes(self):
+        # 构造的复现用例：协议答案是 NO，说明里出现 YES 不应翻转结论
+        judge, event = self._interest_judge("NO. Do not answer YES unless addressed.")
+        self.assertFalse(await judge(event, "最近聊天"))
+
+    async def test_intervention_judge_shares_exact_protocol_parsing(self):
+        config = {"extra_prompt": {"enabled": True, "text": "规则", "provider_id": "judge"}}
+        event = types.SimpleNamespace(
+            unified_msg_origin="umo",
+            get_message_outline=lambda: "当前消息",
+        )
+        judge = build_intervention_judge(Context(by_id=Provider("NO. Do not answer YES.")), config)
+        self.assertFalse(await judge(event, "最近聊天"))
+
+    # --- 可编辑 system prompt：两条判断路径各自一份，留空回落共用默认 -----
+    #
+    # 两条判断路径（兴趣判断 / 附加提示词判断）此前把 system prompt 写死在
+    # InterestJudge 里，用户无法用它约束判断模型的行为。现在各自暴露配置项，
+    # 但留空时必须回落到同一个默认值，避免升级后行为变化。
+
+    def _judge_event(self):
+        return types.SimpleNamespace(
+            unified_msg_origin="umo",
+            get_message_outline=lambda: "当前消息",
+        )
+
+    async def test_interest_judge_passes_custom_system_prompt_to_provider(self):
+        provider = Provider("YES")
+        custom = "你是群聊判断器。\n只输出 YES 或 NO，不要解释。"
+        config = {
+            "trigger": {
+                "strategy": "interest",
+                "interest": {"provider_id": "judge", "system_prompt": custom},
+            }
+        }
+
+        judge = build_interest_judge(Context(by_id=provider), config)
+
+        self.assertTrue(await judge(self._judge_event(), "最近聊天"))
+        self.assertEqual(provider.calls[0]["system_prompt"], custom)
+
+    async def test_interest_judge_blank_system_prompt_falls_back_to_shared_default(self):
+        for blank in ("", "   ", "\n\t ", None):
+            with self.subTest(blank=blank):
+                provider = Provider("YES")
+                config = {
+                    "trigger": {
+                        "strategy": "interest",
+                        "interest": {"provider_id": "judge", "system_prompt": blank},
+                    }
+                }
+
+                judge = build_interest_judge(Context(by_id=provider), config)
+
+                self.assertTrue(await judge(self._judge_event(), "最近聊天"))
+                self.assertEqual(provider.calls[0]["system_prompt"], "只输出 YES 或 NO。")
+
+    async def test_interest_judge_missing_system_prompt_falls_back_to_shared_default(self):
+        provider = Provider("YES")
+        config = {
+            "trigger": {"strategy": "interest", "interest": {"provider_id": "judge"}}
+        }
+
+        judge = build_interest_judge(Context(by_id=provider), config)
+
+        self.assertTrue(await judge(self._judge_event(), "最近聊天"))
+        self.assertEqual(provider.calls[0]["system_prompt"], "只输出 YES 或 NO。")
+
+    async def test_intervention_judge_passes_custom_system_prompt_to_provider(self):
+        provider = Provider("YES")
+        custom = "只判断是否该插话。\n不要复述聊天记录。"
+        config = {
+            "extra_prompt": {
+                "enabled": True,
+                "text": "只回复技术问题",
+                "provider_id": "judge",
+                "system_prompt": custom,
+            }
+        }
+
+        judge = build_intervention_judge(Context(by_id=provider), config)
+
+        self.assertTrue(await judge(self._judge_event(), "最近聊天"))
+        self.assertEqual(provider.calls[0]["system_prompt"], custom)
+        # 介入判据仍然只来自 extra_prompt.text + 固定问句
+        self.assertIn("只回复技术问题", provider.calls[0]["prompt"])
+
+    async def test_intervention_judge_blank_system_prompt_falls_back_to_shared_default(self):
+        for blank in ("", "  \n ", None):
+            with self.subTest(blank=blank):
+                provider = Provider("YES")
+                config = {
+                    "extra_prompt": {
+                        "enabled": True,
+                        "text": "只回复技术问题",
+                        "provider_id": "judge",
+                        "system_prompt": blank,
+                    }
+                }
+
+                judge = build_intervention_judge(Context(by_id=provider), config)
+
+                self.assertTrue(await judge(self._judge_event(), "最近聊天"))
+                self.assertEqual(provider.calls[0]["system_prompt"], "只输出 YES 或 NO。")
+
+    async def test_judge_system_prompts_are_independent_per_path(self):
+        interest_provider = Provider("NO")
+        intervention_provider = Provider("NO")
+        config = {
+            "trigger": {
+                "strategy": "interest",
+                "interest": {"provider_id": "interest", "system_prompt": "兴趣系统提示"},
+            },
+            "extra_prompt": {
+                "enabled": True,
+                "text": "规则",
+                "provider_id": "intervention",
+                "system_prompt": "介入系统提示",
+            },
+        }
+
+        class RoutingContext(Context):
+            def get_provider_by_id(self, provider_id):
+                self.by_id_ids.append(provider_id)
+                return {
+                    "interest": interest_provider,
+                    "intervention": intervention_provider,
+                }.get(provider_id)
+
+        context = RoutingContext()
+        await build_interest_judge(context, config)(self._judge_event(), "最近聊天")
+        await build_intervention_judge(context, config)(self._judge_event(), "最近聊天")
+
+        self.assertEqual(interest_provider.calls[0]["system_prompt"], "兴趣系统提示")
+        self.assertEqual(intervention_provider.calls[0]["system_prompt"], "介入系统提示")
+
+    async def test_judge_still_parses_exactly_with_custom_system_prompt(self):
+        # 改 system prompt 不能放松解析：仍然只有整段 YES 才算通过
+        config = {
+            "trigger": {
+                "strategy": "interest",
+                "interest": {"provider_id": "judge", "system_prompt": "自定义"},
+            }
+        }
+        judge = build_interest_judge(Context(by_id=Provider("NO. 不要回答 YES。")), config)
+        self.assertFalse(await judge(self._judge_event(), "最近聊天"))
+
 
 if __name__ == "__main__":
     unittest.main()

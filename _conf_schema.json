@@ -76,6 +76,12 @@
             "_special": "select_provider",
             "default": ""
           },
+          "system_prompt": {
+            "description": "兴趣判断 System Prompt",
+            "hint": "只作用于兴趣判断模型，不影响附加提示词判断。留空使用默认「只输出 YES 或 NO。」；自定义时请要求模型只输出 YES 或 NO 且不要解释，插件按整段文本精确匹配，出现多余字符（含句号）一律视为 NO",
+            "type": "text",
+            "default": ""
+          },
           "timeout_seconds": {
             "description": "兴趣判断超时（秒）",
             "hint": "0 表示沿用 decision.aux_timeout_seconds；超时按未通过处理",
@@ -461,7 +467,13 @@
       },
       "text": {
         "description": "附加提示词内容",
-        "hint": "开启后作为介入判断的主要依据，并注入主模型",
+        "hint": "开启后作为介入判断的判断依据（写在这里，例如「只回复技术问题」），并注入主模型；判断模型的行为约束请用下面的 System Prompt",
+        "type": "text",
+        "default": ""
+      },
+      "system_prompt": {
+        "description": "介入判断 System Prompt",
+        "hint": "只作用于介入判断模型（判断依据仍来自上面的「附加提示词内容」），不影响兴趣判断。留空使用默认「只输出 YES 或 NO。」；自定义时请要求模型只输出 YES 或 NO 且不要解释，插件按整段文本精确匹配，出现多余字符（含句号）一律视为 NO",
         "type": "text",
         "default": ""
       },
