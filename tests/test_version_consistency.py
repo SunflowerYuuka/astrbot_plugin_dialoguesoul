@@ -10,9 +10,9 @@ class VersionConsistencyTest(unittest.TestCase):
         metadata = (ROOT / "metadata.yaml").read_text("utf-8")
         # 版本与名称以 metadata.yaml 为准，main.py 不再重复声明
         self.assertIn("class DialoguesSoul(Star)", main)
-        self.assertNotIn("1.4.6", main)
+        self.assertNotIn("1.4.7", main)
         self.assertIn("name: dialoguesoul", metadata)
         self.assertIn("DialoguesSoul", metadata)
-        self.assertIn("version: 1.4.6", metadata)
-        self.assertIn("version-v1.4.6-", (ROOT / "README.md").read_text("utf-8"))
-        self.assertIn("## v1.4.6", (ROOT / "CHANGELOG.md").read_text("utf-8"))
+        self.assertIn("version: 1.4.7", metadata)
+        self.assertIn("version-v1.4.7-", (ROOT / "README.md").read_text("utf-8"))
+        self.assertIn("## v1.4.7", (ROOT / "CHANGELOG.md").read_text("utf-8"))
